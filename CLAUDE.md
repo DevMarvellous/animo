@@ -5,29 +5,54 @@ Jetpack Compose chrome + custom DrawingView. Full plan (11 phases):
 `C:\Users\1LUV\.claude\plans\okay-lets-plan-eventual-scone.md`
 
 ## STATUS (updated 2026-07-06 — UPDATE THIS SECTION AT EVERY PHASE BOUNDARY)
-- **Done (committed locally, NEVER compiled yet — zero builds have run):**
-  - Phase 0: Gradle skeleton, pinned catalog, CI workflow, hello-world
-  - Phase 1: project browser (create/open/rename/delete, atomic ProjectStore)
-  - Phase 2: drawing canvas (DrawingView, pan/zoom/rotate, debounced autosave)
-  - Phase 3: brushes (pencil/pen/marker/eraser via BrushSettings), HSV color
-    picker + swatches/recents, UndoManager (region snapshots, 24MB/40 steps,
-    SRC-mode restore), editor tool rail + size/opacity sliders
-  - Phase 4: layers — LayerPanel (add/delete/long-press-drag-reorder/rename/
-    opacity/visibility/merge-down), FrameCompositor, MemoryBudget soft cap
-    clamp(64MB/layerBytes, 3, 12), structural undo = Project snapshots with
-    deferred cel-file deletion (UndoManager sealed entries), EditorSession
-    per-layer slots + mutex-serialized ops, DrawingView blits the layer
-    stack with the live stroke at the active layer's Z, orphan-cel GC
-- **NEXT UP: Phase 5 — timeline** (largest UI phase; may split 5a/5b): frame
-  strip (LazyRow thumbnails), add/dup/delete/reorder frames, exposure drag,
-  multi-select, onion skin, loop playback (Choreographer + precomposited
-  cache), thumbnails. Then 6 (reliability), 7-8 (exports), 9-10 (audio).
-- Phase 4 invariants for later phases: layers index 0 = bottom; celKey() in
-  ProjectModels is the only place the "layerId:frameId" key is built;
-  merge-down bakes opacity into a copy-on-write NEW celId; structural undo
-  = "cel files ARE the disk snapshot — deletion deferred until the entry
-  falls off its stack"; never recycle() dropped layer bitmaps (DrawingView
-  may still hold them).
+- **ALL PHASES 0–10 CODED (committed locally, NEVER compiled — zero builds).**
+  - Phases 0–4: pipeline, browser, canvas, brushes/color/undo, layers
+    (see git history; Phase 4 details in the plan file).
+  - Phase 5: timeline — EditorSession is multi-frame (selectFrame flushes +
+    reloads slots; cels lazily allocated on FIRST STROKE via ensureOwnCel
+    copy-on-write: duplicateFrame SHARES celIds, first edit splits with an
+    immediate cel-file copy + structural undo entry). Frame ops: add/dup/
+    delete/reorder/exposure(1..99). Stroke undo entries carry frameId;
+    undo/redo auto-switch frames (peekUndo/peekRedo); duplicate/delete DROP
+    that frame's stroke entries (dropFrameStrokes) — old undos must never
+    mutate now-shared cels. TimelinePanel: LazyRow thumbnails (per-frame
+    version cache in session), long-press drag reorder, right-edge exposure
+    drag handle, onion controls, waveform strips. Onion skins: half-res
+    tinted silhouettes (prev red / next green, SRC_IN) baked from disk.
+    Playback: PlaybackController (Choreographer, RGB_565 canvas-res LRU
+    40MB, single background producer). Multi-select frames DEFERRED (plan
+    risk flag 4). mergeDown now merges EVERY frame (memoized per cel pair).
+  - Phase 6 (partial): ON_STOP saveAsync, onTrimMemory → session.trimCaches;
+    crash recovery = atomic writes + orphan GC. journal.json and bitmap
+    pools SKIPPED (debt — revisit only if the phone soak test fails).
+  - Phase 7: GIF + PNG-sequence exports (Exporters.kt). GifEncoder.kt = own
+    GIF89a writer: fixed 6×7×6 global palette + Floyd–Steinberg + LZW
+    (deliberate NeuQuant swap: faster, smaller, fine for line art). SAF
+    pickers; in-app progress dialog (foreground service SKIPPED — debt;
+    the user must keep the app open during export).
+  - Phase 8+10: Mp4Exporter — H.264 via createInputSurface +
+    lockHardwareCanvas, video pts REWRITTEN to N*1e6/fps (surface
+    timestamps are wall-clock garbage), optional AAC-LC 128k track; muxer
+    starts only after both tracks added (pendingSamples buffer); dims ×16;
+    cacheDir temp → stream-copy to SAF uri.
+  - Phase 9: audio — nullable AudioInfo on Project (schema still v1),
+    AudioImporter (MediaExtractor+MediaCodec → audio/pcm.raw +
+    waveform.bin, 50 peaks/s), PcmAudioPlayer (AudioTrack MODE_STREAM;
+    feeder writes exactly one animation-length of PCM per loop, padded/
+    truncated, so playbackHeadPosition is the master clock).
+- **NEXT UP: deploy + on-phone testing (user must say go):** create repo,
+  push, CI compile-fix rounds, tag v0.1.0, install on the TECNO Pop 8, run
+  the per-phase test checklists from the plan.
+- Invariants: layers index 0 = bottom; celKey() in ProjectModels is the only
+  place "layerId:frameId" is built; ABSENT cels-map key = transparent cel
+  (nothing eagerly allocated any more); structural undo = "cel files ARE the
+  disk snapshot — deletion deferred until the entry falls off its stack";
+  orphan calc = before.cels.values − after.cels.values; never recycle()
+  dropped layer bitmaps (DrawingView may still hold them); only the ACTIVE
+  frame's slots live in RAM.
+- kotlinc syntax-check: 7 residual "error:" lines are verified classpath
+  artifacts (BigInteger/compareTo noise from unresolved android.media +
+  Compose state in AudioImporter/Mp4Exporter/TimelinePanel) — safe.
 - **User decision: deployment DEFERRED to the end.** Commit locally per phase,
   syntax-check every file before commit. No push/CI/APK until user says deploy.
 - Stroke data flow (Phase 3+): DrawingView builds smoothed Path and calls
