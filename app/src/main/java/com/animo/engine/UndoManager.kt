@@ -35,7 +35,12 @@ class UndoManager(
     private val maxSteps: Int = 40
 ) {
     sealed class UndoEntry {
-        class Stroke(val layerId: String, val rect: Rect, val pixels: Bitmap) : UndoEntry() {
+        class Stroke(
+            val layerId: String,
+            val frameId: String,
+            val rect: Rect,
+            val pixels: Bitmap
+        ) : UndoEntry() {
             val bytes: Long get() = pixels.allocationByteCount.toLong()
         }
 
@@ -67,14 +72,48 @@ class UndoManager(
     fun canUndo(): Boolean = undoStack.isNotEmpty()
     fun canRedo(): Boolean = redoStack.isNotEmpty()
 
+    /**
+     * Next entry to be undone/redone, without popping it. The session peeks
+     * so it can switch to a stroke's frame before applying the entry.
+     */
+    fun peekUndo(): UndoEntry? = undoStack.lastOrNull()
+    fun peekRedo(): UndoEntry? = redoStack.lastOrNull()
+
     /** Call BEFORE mutating [layer] within [dirty]. Clears the redo stack. */
-    fun recordStroke(layerId: String, layer: Bitmap, dirty: Rect) {
+    fun recordStroke(layerId: String, frameId: String, layer: Bitmap, dirty: Rect) {
         val rect = clamp(dirty, layer) ?: return
         val copy = Bitmap.createBitmap(layer, rect.left, rect.top, rect.width(), rect.height())
-        undoStack.addLast(UndoEntry.Stroke(layerId, rect, copy))
+        undoStack.addLast(UndoEntry.Stroke(layerId, frameId, rect, copy))
         undoBytes += copy.allocationByteCount
         clearRedo()
         evict()
+    }
+
+    /**
+     * Drops all stroke entries for [frameId] from both stacks (structural
+     * entries survive — they are self-contained manifests). Called when a
+     * frame's bitmaps stop being restorable: the frame was deleted, or its
+     * cels became shared by a duplicate (undoing a stroke would then mutate
+     * the shared cel and change the duplicate too).
+     */
+    fun dropFrameStrokes(frameId: String) {
+        val keptUndo = undoStack.filter { entry ->
+            if (entry is UndoEntry.Stroke && entry.frameId == frameId) {
+                undoBytes -= entry.bytes
+                entry.pixels.recycle()
+                false
+            } else true
+        }
+        undoStack.clear()
+        undoStack.addAll(keptUndo)
+        val keptRedo = redoStack.filter { entry ->
+            if (entry is UndoEntry.Stroke && entry.frameId == frameId) {
+                entry.pixels.recycle()
+                false
+            } else true
+        }
+        redoStack.clear()
+        redoStack.addAll(keptRedo)
     }
 
     /**
@@ -109,7 +148,9 @@ class UndoManager(
                     null
                 } else {
                     val current = copyRegion(layer, entry.rect)
-                    redoStack.addLast(UndoEntry.Stroke(entry.layerId, entry.rect, current))
+                    redoStack.addLast(
+                        UndoEntry.Stroke(entry.layerId, entry.frameId, entry.rect, current)
+                    )
                     blit(layer, entry)
                     UndoResult.StrokeRestored(entry.layerId, entry.rect)
                 }
@@ -133,7 +174,9 @@ class UndoManager(
                     null
                 } else {
                     val current = copyRegion(layer, entry.rect)
-                    undoStack.addLast(UndoEntry.Stroke(entry.layerId, entry.rect, current))
+                    undoStack.addLast(
+                        UndoEntry.Stroke(entry.layerId, entry.frameId, entry.rect, current)
+                    )
                     undoBytes += current.allocationByteCount
                     blit(layer, entry)
                     evict()

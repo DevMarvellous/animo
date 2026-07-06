@@ -31,6 +31,18 @@ class ProjectStore(private val rootDir: File) {
     fun celFile(projectId: String, celId: String): File =
         File(File(projectDir(projectId), "cels"), "$celId.webp")
 
+    /** Decoded 16-bit PCM of the imported audio track. */
+    fun pcmFile(projectId: String): File =
+        File(File(projectDir(projectId), "audio"), "pcm.raw")
+
+    /** Waveform peaks (one unsigned byte per window) for timeline display. */
+    fun waveformFile(projectId: String): File =
+        File(File(projectDir(projectId), "audio"), "waveform.bin")
+
+    suspend fun deleteAudioFiles(projectId: String): Unit = withContext(Dispatchers.IO) {
+        File(projectDir(projectId), "audio").deleteRecursively()
+    }
+
     suspend fun list(): List<Project> = withContext(Dispatchers.IO) {
         val dirs = rootDir.listFiles { f -> f.isDirectory } ?: return@withContext emptyList()
         dirs.mapNotNull { dir ->

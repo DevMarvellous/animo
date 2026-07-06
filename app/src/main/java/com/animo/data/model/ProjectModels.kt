@@ -21,7 +21,18 @@ data class Project(
     val frames: List<Frame> = emptyList(),
     // Cel lookup: "layerId:frameId" -> celId. Absent key = empty/transparent cel.
     // Duplicated frames share celIds (copy-on-write on first edit).
-    val cels: Map<String, String> = emptyMap()
+    val cels: Map<String, String> = emptyMap(),
+    // Single imported audio track (Phase 9), null = none. PCM + waveform live
+    // in the project's audio/ dir; this is just the metadata.
+    val audio: AudioInfo? = null
+)
+
+@Serializable
+data class AudioInfo(
+    val fileName: String,
+    val sampleRate: Int,
+    val channels: Int,
+    val durationMs: Long
 )
 
 /**

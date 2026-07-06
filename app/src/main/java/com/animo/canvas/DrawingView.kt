@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 
@@ -14,6 +15,9 @@ import android.view.View
  * the view only blits them.
  */
 class LayerRender(val bitmap: Bitmap, val opacity: Float, val visible: Boolean)
+
+/** A baked onion-skin neighbor: half-res tinted bitmap + draw alpha. */
+class OnionRender(val bitmap: Bitmap, val alpha: Float)
 
 /**
  * The drawing surface: a plain hardware-accelerated View.
@@ -33,6 +37,9 @@ class DrawingView(context: Context) : View(context) {
     private var contentH = 0
     private var layers: List<LayerRender> = emptyList()
     private var activeIndex = -1
+    private var onionSkins: List<OnionRender> = emptyList()
+    private var playbackFrame: Bitmap? = null
+    private val contentRect = RectF()
 
     val transform = CanvasTransform()
 
@@ -83,6 +90,21 @@ class DrawingView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Baked onion-skin neighbors, drawn under the artwork. */
+    fun setOnionSkins(skins: List<OnionRender>) {
+        onionSkins = skins
+        invalidate()
+    }
+
+    /**
+     * Playback mode: non-null replaces the layer stack with one precomposited
+     * frame and disables touch input; null returns to editing.
+     */
+    fun setPlaybackFrame(bitmap: Bitmap?) {
+        playbackFrame = bitmap
+        invalidate()
+    }
+
     fun fitToScreen() {
         if (contentW == 0 || width == 0) return
         transform.fitInto(width.toFloat(), height.toFloat(), contentW.toFloat(), contentH.toFloat())
@@ -97,10 +119,28 @@ class DrawingView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(0xFF101014.toInt())
+        contentRect.set(0f, 0f, contentW.toFloat(), contentH.toFloat())
+
+        val pb = playbackFrame
+        if (pb != null) {
+            canvas.save()
+            canvas.concat(transform.matrix)
+            bitmapPaint.alpha = 255
+            canvas.drawBitmap(pb, null, contentRect, bitmapPaint)
+            canvas.restore()
+            return
+        }
+
         if (layers.isEmpty()) return
         canvas.save()
         canvas.concat(transform.matrix)
         canvas.drawRect(0f, 0f, contentW.toFloat(), contentH.toFloat(), paperPaint)
+
+        // Onion skins sit between the paper and the artwork.
+        for (onion in onionSkins) {
+            bitmapPaint.alpha = (onion.alpha * 255f + 0.5f).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(onion.bitmap, null, contentRect, bitmapPaint)
+        }
 
         // Layers up to and including the active one, then the live stroke at
         // the active layer's Z, then the layers above it.
@@ -123,6 +163,7 @@ class DrawingView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (playbackFrame != null) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
