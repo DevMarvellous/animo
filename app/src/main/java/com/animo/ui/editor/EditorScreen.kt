@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,10 +45,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.animo.canvas.BrushSettings
 import com.animo.canvas.BrushType
 import com.animo.canvas.DrawingView
+import com.animo.canvas.LayerRender
 import com.animo.data.ProjectStore
 import com.animo.data.model.Project
 import com.animo.engine.EditorSession
+import com.animo.engine.MemoryBudget
 import java.io.File
+import kotlinx.coroutines.launch
 
 /**
  * The drawing editor: canvas + floating tool chrome.
@@ -69,13 +73,34 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
     var brushColor by remember { mutableIntStateOf(0xFF1A1A1A.toInt()) }
     var recentColors by remember { mutableStateOf(listOf<Int>()) }
     var showColorPicker by remember { mutableStateOf(false) }
+    var showLayerPanel by remember { mutableStateOf(false) }
 
-    // Bumped after every stroke/undo/redo so button enabled-states refresh.
+    // Bumped after every stroke/undo/redo/layer change so dependent UI refreshes.
     var editTick by remember { mutableIntStateOf(0) }
     val canUndo = remember(editTick, ready) { ready && session.undoManager.canUndo() }
     val canRedo = remember(editTick, ready) { ready && session.undoManager.canRedo() }
+    val layers = remember(editTick, ready) {
+        if (ready) session.project.layers else emptyList()
+    }
+    val activeLayerId = remember(editTick, ready) { if (ready) session.activeLayerId else "" }
+    val maxLayers = remember(project.id) {
+        MemoryBudget.maxLayers(project.width, project.height)
+    }
 
+    val scope = rememberCoroutineScope()
     val brush = BrushSettings(brushType, brushSize, brushOpacity, brushColor)
+
+    // Pushes the session's current layer stack into the DrawingView.
+    fun refreshLayers() {
+        val view = drawingView ?: return
+        val bitmaps = session.layerBitmaps()
+        val render = session.project.layers.mapIndexedNotNull { index, layer ->
+            bitmaps.getOrNull(index)?.let { bmp ->
+                LayerRender(bmp, layer.opacity, layer.visible)
+            }
+        }
+        view.setLayers(render, session.activeLayerIndex())
+    }
 
     LaunchedEffect(project.id) {
         session.load()
@@ -101,8 +126,9 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             AndroidView(
                 factory = { ctx ->
                     DrawingView(ctx).apply {
-                        setContent(session.layerBitmap, session.project.width, session.project.height)
+                        setCanvasSize(session.project.width, session.project.height)
                         drawingView = this
+                        refreshLayers()
                     }
                 },
                 update = { view ->
@@ -144,18 +170,22 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
         ) {
             TextButton(
                 onClick = {
-                    if (session.undo()) {
-                        drawingView?.invalidate()
-                        editTick++
+                    scope.launch {
+                        if (session.undo()) {
+                            refreshLayers()
+                            editTick++
+                        }
                     }
                 },
                 enabled = canUndo
             ) { Text("↶ Undo") }
             TextButton(
                 onClick = {
-                    if (session.redo()) {
-                        drawingView?.invalidate()
-                        editTick++
+                    scope.launch {
+                        if (session.redo()) {
+                            refreshLayers()
+                            editTick++
+                        }
                     }
                 },
                 enabled = canRedo
@@ -186,6 +216,13 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
                         onClick = { brushType = type }
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                ToolButton(
+                    label = "▤",
+                    name = "Layers",
+                    selected = showLayerPanel,
+                    onClick = { showLayerPanel = !showLayerPanel }
+                )
             }
         }
 
@@ -237,6 +274,78 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
                 .border(2.dp, Color(0x66FFFFFF), CircleShape)
                 .clickable { showColorPicker = !showColorPicker }
         )
+
+        // ── Right edge: layer panel ─────────────────────────────
+        if (showLayerPanel && ready) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 8.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                tonalElevation = 4.dp
+            ) {
+                LayerPanel(
+                    layers = layers,
+                    activeLayerId = activeLayerId,
+                    maxLayers = maxLayers,
+                    onSelect = { id: String ->
+                        session.selectLayer(id)
+                        refreshLayers()
+                        editTick++
+                    },
+                    onAdd = {
+                        scope.launch {
+                            session.addLayer()
+                            refreshLayers()
+                            editTick++
+                        }
+                    },
+                    onDelete = { id: String ->
+                        scope.launch {
+                            session.deleteLayer(id)
+                            refreshLayers()
+                            editTick++
+                        }
+                    },
+                    onRename = { id: String, name: String ->
+                        session.renameLayer(id, name)
+                        editTick++
+                    },
+                    onToggleVisible = { id: String ->
+                        val layer = session.project.layers.firstOrNull { it.id == id }
+                        if (layer != null) {
+                            session.setLayerVisibility(id, !layer.visible)
+                            refreshLayers()
+                            editTick++
+                        }
+                    },
+                    onOpacityLive = { id: String, value: Float ->
+                        session.setLayerOpacityLive(id, value)
+                        refreshLayers()
+                        editTick++
+                    },
+                    onOpacityCommit = { id: String, start: Float, end: Float ->
+                        session.commitOpacityChange(id, start, end)
+                        editTick++
+                    },
+                    onMergeDown = { id: String ->
+                        scope.launch {
+                            session.mergeDown(id)
+                            refreshLayers()
+                            editTick++
+                        }
+                    },
+                    onReorderCommit = { newOrder: List<String> ->
+                        scope.launch {
+                            session.reorderLayers(newOrder)
+                            refreshLayers()
+                            editTick++
+                        }
+                    }
+                )
+            }
+        }
 
         if (showColorPicker) {
             Box(

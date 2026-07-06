@@ -12,11 +12,22 @@ Jetpack Compose chrome + custom DrawingView. Full plan (11 phases):
   - Phase 3: brushes (pencil/pen/marker/eraser via BrushSettings), HSV color
     picker + swatches/recents, UndoManager (region snapshots, 24MB/40 steps,
     SRC-mode restore), editor tool rail + size/opacity sliders
-- **NEXT UP: Phase 4 — layers.** Layer panel (add/delete/drag-reorder/rename,
-  opacity slider, visibility, merge down), FrameCompositor honoring
-  order/opacity/visibility, soft layer cap from memory formula
-  (clamp(budget/layerBytes, 3, 12)), whole-bitmap structural undo to disk.
-  Then Phase 5 (timeline), 6 (reliability), 7-8 (exports), 9-10 (audio).
+  - Phase 4: layers — LayerPanel (add/delete/long-press-drag-reorder/rename/
+    opacity/visibility/merge-down), FrameCompositor, MemoryBudget soft cap
+    clamp(64MB/layerBytes, 3, 12), structural undo = Project snapshots with
+    deferred cel-file deletion (UndoManager sealed entries), EditorSession
+    per-layer slots + mutex-serialized ops, DrawingView blits the layer
+    stack with the live stroke at the active layer's Z, orphan-cel GC
+- **NEXT UP: Phase 5 — timeline** (largest UI phase; may split 5a/5b): frame
+  strip (LazyRow thumbnails), add/dup/delete/reorder frames, exposure drag,
+  multi-select, onion skin, loop playback (Choreographer + precomposited
+  cache), thumbnails. Then 6 (reliability), 7-8 (exports), 9-10 (audio).
+- Phase 4 invariants for later phases: layers index 0 = bottom; celKey() in
+  ProjectModels is the only place the "layerId:frameId" key is built;
+  merge-down bakes opacity into a copy-on-write NEW celId; structural undo
+  = "cel files ARE the disk snapshot — deletion deferred until the entry
+  falls off its stack"; never recycle() dropped layer bitmaps (DrawingView
+  may still hold them).
 - **User decision: deployment DEFERRED to the end.** Commit locally per phase,
   syntax-check every file before commit. No push/CI/APK until user says deploy.
 - Stroke data flow (Phase 3+): DrawingView builds smoothed Path and calls
