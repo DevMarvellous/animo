@@ -24,6 +24,12 @@ data class Project(
     val cels: Map<String, String> = emptyMap()
 )
 
+/**
+ * Cel-map key for [Project.cels]. The single source of truth for the
+ * "layerId:frameId" format — never build the string inline elsewhere.
+ */
+fun celKey(layerId: String, frameId: String): String = "$layerId:$frameId"
+
 @Serializable
 data class Layer(
     val id: String,

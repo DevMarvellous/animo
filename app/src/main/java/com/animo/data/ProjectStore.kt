@@ -80,4 +80,20 @@ class ProjectStore(private val rootDir: File) {
     suspend fun delete(id: String): Unit = withContext(Dispatchers.IO) {
         projectDir(id).deleteRecursively()
     }
+
+    /**
+     * Deletes cel files not referenced by the manifest, plus stale temp files.
+     * Safe ONLY when no undo history references them — i.e. at session load
+     * (undo does not survive process death). Backstop for the deferred-delete
+     * structural-undo design: a crash can leave orphans behind.
+     */
+    suspend fun deleteOrphanCels(project: Project): Unit = withContext(Dispatchers.IO) {
+        val referenced = project.cels.values.toSet()
+        val celsDir = File(projectDir(project.id), "cels")
+        val files = celsDir.listFiles() ?: return@withContext
+        for (f in files) {
+            val base = f.name.substringBeforeLast('.')
+            if (f.name.endsWith(".tmp") || base !in referenced) f.delete()
+        }
+    }
 }

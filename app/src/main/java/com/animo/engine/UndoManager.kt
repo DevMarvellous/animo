@@ -6,24 +6,56 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import com.animo.data.model.Project
+import java.io.File
 
 /**
- * Undo/redo via bounded-region bitmap snapshots: before each stroke commits,
- * the affected sub-rectangle of the layer is copied. Undo blits it back
- * (capturing the current region first so redo works). Memory is bounded by
- * [maxBytes]/[maxSteps]; oldest entries are evicted. Disk spill lands in the
- * reliability phase.
+ * Undo/redo over two kinds of entries:
+ *
+ * - [UndoEntry.Stroke]: bounded-region bitmap snapshot of one layer. Before a
+ *   stroke commits, the affected sub-rectangle is copied; undo blits it back
+ *   (capturing the current region first so redo works). These count toward
+ *   the [maxBytes] budget.
+ *
+ * - [UndoEntry.Structural]: whole-project snapshot for layer add/delete/
+ *   reorder/merge/visibility/opacity. Because Project is a small immutable
+ *   value and cel files are lossless on disk, the entry is just the
+ *   before/after manifests plus DEFERRED file deletion: cel files destroyed
+ *   by the op stay on disk until the entry drops off the undo stack (the op
+ *   is then permanent), and files created by the op (merge results) are
+ *   deleted when the entry drops off the redo stack (the op never happened).
+ *   Costs ~0 bytes of RAM; counts only toward [maxSteps].
+ *
+ * Memory is bounded by [maxBytes]/[maxSteps]; oldest entries are evicted.
+ * Orphan files left behind by a crash are collected at next session load
+ * (ProjectStore.deleteOrphanCels).
  */
 class UndoManager(
     private val maxBytes: Long = 24L * 1024 * 1024,
     private val maxSteps: Int = 40
 ) {
-    private class Entry(val rect: Rect, val pixels: Bitmap) {
-        val bytes: Long get() = pixels.allocationByteCount.toLong()
+    sealed class UndoEntry {
+        class Stroke(val layerId: String, val rect: Rect, val pixels: Bitmap) : UndoEntry() {
+            val bytes: Long get() = pixels.allocationByteCount.toLong()
+        }
+
+        class Structural(
+            val before: Project,
+            val after: Project,
+            /** Cel files referenced by [before] but not [after] (deleted/merged-away). */
+            val orphanedCelFiles: List<File>,
+            /** Cel files referenced by [after] but not [before] (merge results). */
+            val createdCelFiles: List<File>
+        ) : UndoEntry()
     }
 
-    private val undoStack = ArrayDeque<Entry>()
-    private val redoStack = ArrayDeque<Entry>()
+    sealed class UndoResult {
+        class StrokeRestored(val layerId: String, val rect: Rect) : UndoResult()
+        class ProjectRestored(val project: Project) : UndoResult()
+    }
+
+    private val undoStack = ArrayDeque<UndoEntry>()
+    private val redoStack = ArrayDeque<UndoEntry>()
     private var undoBytes = 0L
 
     // SRC (not SRC_OVER): restored pixels must overwrite alpha exactly,
@@ -36,62 +68,129 @@ class UndoManager(
     fun canRedo(): Boolean = redoStack.isNotEmpty()
 
     /** Call BEFORE mutating [layer] within [dirty]. Clears the redo stack. */
-    fun recordPreStroke(layer: Bitmap, dirty: Rect) {
+    fun recordStroke(layerId: String, layer: Bitmap, dirty: Rect) {
         val rect = clamp(dirty, layer) ?: return
         val copy = Bitmap.createBitmap(layer, rect.left, rect.top, rect.width(), rect.height())
-        undoStack.addLast(Entry(rect, copy))
+        undoStack.addLast(UndoEntry.Stroke(layerId, rect, copy))
         undoBytes += copy.allocationByteCount
         clearRedo()
         evict()
     }
 
-    /** Restores the most recent snapshot. Returns the changed rect, or null. */
-    fun undo(layer: Bitmap): Rect? {
-        val entry = undoStack.removeLastOrNull() ?: return null
-        undoBytes -= entry.bytes
-        val current = Bitmap.createBitmap(
-            layer, entry.rect.left, entry.rect.top, entry.rect.width(), entry.rect.height()
-        )
-        redoStack.addLast(Entry(entry.rect, current))
-        blit(layer, entry)
-        return entry.rect
+    /**
+     * Records a completed structural op. [before]/[after] must both already
+     * be consistent with the cel files on disk (flush dirty bitmaps first).
+     * Clears the redo stack.
+     */
+    fun recordStructural(
+        before: Project,
+        after: Project,
+        orphaned: List<File> = emptyList(),
+        created: List<File> = emptyList()
+    ) {
+        undoStack.addLast(UndoEntry.Structural(before, after, orphaned, created))
+        clearRedo()
+        evict()
     }
 
-    /** Re-applies the most recently undone change. Returns the rect, or null. */
-    fun redo(layer: Bitmap): Rect? {
+    /**
+     * Undoes the most recent entry. [resolveLayer] maps a layerId to its
+     * live bitmap; a stroke whose layer no longer resolves is dropped
+     * defensively (returns null — caller may simply try again).
+     */
+    fun undo(resolveLayer: (String) -> Bitmap?): UndoResult? {
+        val entry = undoStack.removeLastOrNull() ?: return null
+        return when (entry) {
+            is UndoEntry.Stroke -> {
+                undoBytes -= entry.bytes
+                val layer = resolveLayer(entry.layerId)
+                if (layer == null) {
+                    entry.pixels.recycle()
+                    null
+                } else {
+                    val current = copyRegion(layer, entry.rect)
+                    redoStack.addLast(UndoEntry.Stroke(entry.layerId, entry.rect, current))
+                    blit(layer, entry)
+                    UndoResult.StrokeRestored(entry.layerId, entry.rect)
+                }
+            }
+            is UndoEntry.Structural -> {
+                // Symmetric: the entry moves between stacks unchanged.
+                redoStack.addLast(entry)
+                UndoResult.ProjectRestored(entry.before)
+            }
+        }
+    }
+
+    /** Re-applies the most recently undone entry. */
+    fun redo(resolveLayer: (String) -> Bitmap?): UndoResult? {
         val entry = redoStack.removeLastOrNull() ?: return null
-        val current = Bitmap.createBitmap(
-            layer, entry.rect.left, entry.rect.top, entry.rect.width(), entry.rect.height()
-        )
-        undoStack.addLast(Entry(entry.rect, current))
-        undoBytes += current.allocationByteCount
-        blit(layer, entry)
-        evict()
-        return entry.rect
+        return when (entry) {
+            is UndoEntry.Stroke -> {
+                val layer = resolveLayer(entry.layerId)
+                if (layer == null) {
+                    entry.pixels.recycle()
+                    null
+                } else {
+                    val current = copyRegion(layer, entry.rect)
+                    undoStack.addLast(UndoEntry.Stroke(entry.layerId, entry.rect, current))
+                    undoBytes += current.allocationByteCount
+                    blit(layer, entry)
+                    evict()
+                    UndoResult.StrokeRestored(entry.layerId, entry.rect)
+                }
+            }
+            is UndoEntry.Structural -> {
+                undoStack.addLast(entry)
+                evict()
+                UndoResult.ProjectRestored(entry.after)
+            }
+        }
     }
 
     fun clear() {
-        undoStack.forEach { it.pixels.recycle() }
-        undoStack.clear()
+        while (true) {
+            val entry = undoStack.removeFirstOrNull() ?: break
+            dropFromUndo(entry)
+        }
         undoBytes = 0
         clearRedo()
     }
 
-    private fun blit(layer: Bitmap, entry: Entry) {
-        Canvas(layer).drawBitmap(entry.pixels, entry.rect.left.toFloat(), entry.rect.top.toFloat(), blitPaint)
+    private fun copyRegion(layer: Bitmap, rect: Rect): Bitmap =
+        Bitmap.createBitmap(layer, rect.left, rect.top, rect.width(), rect.height())
+
+    private fun blit(layer: Bitmap, entry: UndoEntry.Stroke) {
+        Canvas(layer).drawBitmap(
+            entry.pixels, entry.rect.left.toFloat(), entry.rect.top.toFloat(), blitPaint
+        )
         entry.pixels.recycle()
     }
 
+    /** Entry falls off the undo stack: the op is permanent — orphans die. */
+    private fun dropFromUndo(entry: UndoEntry) {
+        when (entry) {
+            is UndoEntry.Stroke -> entry.pixels.recycle()
+            is UndoEntry.Structural -> entry.orphanedCelFiles.forEach { it.delete() }
+        }
+    }
+
+    /** Entry falls off the redo stack: the op never happened — its outputs die. */
     private fun clearRedo() {
-        redoStack.forEach { it.pixels.recycle() }
-        redoStack.clear()
+        while (true) {
+            val entry = redoStack.removeFirstOrNull() ?: break
+            when (entry) {
+                is UndoEntry.Stroke -> entry.pixels.recycle()
+                is UndoEntry.Structural -> entry.createdCelFiles.forEach { it.delete() }
+            }
+        }
     }
 
     private fun evict() {
         while (undoStack.size > maxSteps || (undoBytes > maxBytes && undoStack.size > 1)) {
             val evicted = undoStack.removeFirstOrNull() ?: break
-            undoBytes -= evicted.bytes
-            evicted.pixels.recycle()
+            if (evicted is UndoEntry.Stroke) undoBytes -= evicted.bytes
+            dropFromUndo(evicted)
         }
     }
 
