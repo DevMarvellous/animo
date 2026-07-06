@@ -10,11 +10,19 @@ import android.view.MotionEvent
 import android.view.View
 
 /**
+ * One layer as the view renders it. Bitmaps are owned by the EditorSession;
+ * the view only blits them.
+ */
+class LayerRender(val bitmap: Bitmap, val opacity: Float, val visible: Boolean)
+
+/**
  * The drawing surface: a plain hardware-accelerated View.
  *
- * Committed content lives in the layer Bitmap (drawn as a texture — cheap).
- * The live stroke is drawn as a hardware Path on top and only rasterized
- * into the bitmap on finger-up: the classic low-latency inking pattern.
+ * Committed content lives in per-layer Bitmaps, blitted bottom→top (each is
+ * a GPU texture — cheap; textures re-upload only when a bitmap mutates).
+ * The live stroke is drawn as a hardware Path at the ACTIVE layer's Z — so
+ * it correctly appears under layers above — and only rasterized into the
+ * layer bitmap on finger-up: the classic low-latency inking pattern.
  *
  * One finger draws; two fingers pan/zoom/rotate (a second finger landing
  * cancels the live stroke — it was the start of a navigation gesture).
@@ -23,7 +31,8 @@ class DrawingView(context: Context) : View(context) {
 
     private var contentW = 0
     private var contentH = 0
-    private var layerBitmap: Bitmap? = null
+    private var layers: List<LayerRender> = emptyList()
+    private var activeIndex = -1
 
     val transform = CanvasTransform()
 
@@ -54,12 +63,23 @@ class DrawingView(context: Context) : View(context) {
 
     private var fittedOnce = false
 
-    fun setContent(bitmap: Bitmap, width: Int, height: Int) {
-        layerBitmap = bitmap
+    /** Sets the canvas dimensions and fits the view once. Call before [setLayers]. */
+    fun setCanvasSize(width: Int, height: Int) {
         contentW = width
         contentH = height
         fittedOnce = false
         if (this.width > 0) fitToScreen()
+        invalidate()
+    }
+
+    /**
+     * Replaces the render list (storage order: index 0 = bottom) and the
+     * active layer index. Cheap — assign and invalidate; call after load and
+     * after every structural/opacity/visibility change or undo/redo.
+     */
+    fun setLayers(layers: List<LayerRender>, activeIndex: Int) {
+        this.layers = layers
+        this.activeIndex = activeIndex
         invalidate()
     }
 
@@ -77,15 +97,28 @@ class DrawingView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(0xFF101014.toInt())
-        val bmp = layerBitmap ?: return
+        if (layers.isEmpty()) return
         canvas.save()
         canvas.concat(transform.matrix)
         canvas.drawRect(0f, 0f, contentW.toFloat(), contentH.toFloat(), paperPaint)
-        canvas.drawBitmap(bmp, 0f, 0f, bitmapPaint)
+
+        // Layers up to and including the active one, then the live stroke at
+        // the active layer's Z, then the layers above it.
+        val splitAt = if (activeIndex in layers.indices) activeIndex else layers.size - 1
+        for (i in 0..splitAt) drawLayer(canvas, layers[i])
         stroke?.let { live ->
             canvas.drawPath(live.path, previewPaint)
         }
+        for (i in splitAt + 1 until layers.size) drawLayer(canvas, layers[i])
+
+        bitmapPaint.alpha = 255
         canvas.restore()
+    }
+
+    private fun drawLayer(canvas: Canvas, layer: LayerRender) {
+        if (!layer.visible || layer.opacity <= 0f) return
+        bitmapPaint.alpha = (layer.opacity * 255f + 0.5f).toInt().coerceIn(0, 255)
+        canvas.drawBitmap(layer.bitmap, 0f, 0f, bitmapPaint)
     }
 
     @SuppressLint("ClickableViewAccessibility")
