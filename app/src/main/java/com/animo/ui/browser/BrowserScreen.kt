@@ -59,6 +59,11 @@ fun BrowserScreen(
     viewModel: BrowserViewModel = viewModel()
 ) {
     val projects by viewModel.projects.collectAsState()
+
+    // Refresh whenever the browser comes (back) on screen — e.g. returning
+    // from the editor with a fresher modifiedAt.
+    androidx.compose.runtime.LaunchedEffect(Unit) { viewModel.refresh() }
+
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Project?>(null) }
     var deleteTarget by remember { mutableStateOf<Project?>(null) }

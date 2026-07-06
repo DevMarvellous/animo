@@ -27,6 +27,10 @@ class ProjectStore(private val rootDir: File) {
     private fun projectDir(id: String) = File(rootDir, id)
     private fun manifestFile(id: String) = File(projectDir(id), "project.json")
 
+    /** File a cel bitmap is stored in. Extension is nominal — decoder sniffs bytes. */
+    fun celFile(projectId: String, celId: String): File =
+        File(File(projectDir(projectId), "cels"), "$celId.webp")
+
     suspend fun list(): List<Project> = withContext(Dispatchers.IO) {
         val dirs = rootDir.listFiles { f -> f.isDirectory } ?: return@withContext emptyList()
         dirs.mapNotNull { dir ->

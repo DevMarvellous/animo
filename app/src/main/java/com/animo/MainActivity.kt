@@ -13,7 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.animo.data.model.Project
 import com.animo.ui.browser.BrowserScreen
-import com.animo.ui.editor.EditorPlaceholder
+import com.animo.ui.editor.EditorScreen
 import com.animo.ui.theme.AnimoTheme
 
 class MainActivity : ComponentActivity() {
@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
                     if (current == null) {
                         BrowserScreen(onOpenProject = { openProject = it })
                     } else {
-                        EditorPlaceholder(project = current, onBack = { openProject = null })
+                        EditorScreen(project = current, onBack = { openProject = null })
                     }
                 }
             }
