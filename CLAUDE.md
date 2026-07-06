@@ -4,19 +4,31 @@ Android 2D frame-by-frame animation app (RoughAnimator-style), native Kotlin +
 Jetpack Compose chrome + custom DrawingView. Full plan (11 phases):
 `C:\Users\1LUV\.claude\plans\okay-lets-plan-eventual-scone.md`
 
-## STATUS (updated 2026-07-06 — keep this section current!)
+## STATUS (updated 2026-07-06 — UPDATE THIS SECTION AT EVERY PHASE BOUNDARY)
 - **Done (committed locally, NEVER compiled yet — zero builds have run):**
   - Phase 0: Gradle skeleton, pinned catalog, CI workflow, hello-world
   - Phase 1: project browser (create/open/rename/delete, atomic ProjectStore)
-  - Phase 2: drawing canvas (DrawingView, pencil, pan/zoom/rotate, autosave)
-- **User decision: deployment is DEFERRED to the end.** Build features first
-  (Phase 3 → 4 → 5 → …), commit locally per phase, syntax-check every file.
-  No pushing, no CI, no APK until the user says "let's deploy".
-- **Next up: Phase 3** — brushes (pencil/pen/marker + eraser), size/opacity
-  sliders, HSV color wheel + swatches/recents, undo/redo (region snapshots).
-  Then Phase 4 (layers), Phase 5 (timeline), etc. per the plan file.
-- Known debt: since nothing has compiled, expect a batch of type errors at
-  first CI build. Mitigate by keeping code conservative and syntax-checked.
+  - Phase 2: drawing canvas (DrawingView, pan/zoom/rotate, debounced autosave)
+  - Phase 3: brushes (pencil/pen/marker/eraser via BrushSettings), HSV color
+    picker + swatches/recents, UndoManager (region snapshots, 24MB/40 steps,
+    SRC-mode restore), editor tool rail + size/opacity sliders
+- **NEXT UP: Phase 4 — layers.** Layer panel (add/delete/drag-reorder/rename,
+  opacity slider, visibility, merge down), FrameCompositor honoring
+  order/opacity/visibility, soft layer cap from memory formula
+  (clamp(budget/layerBytes, 3, 12)), whole-bitmap structural undo to disk.
+  Then Phase 5 (timeline), 6 (reliability), 7-8 (exports), 9-10 (audio).
+- **User decision: deployment DEFERRED to the end.** Commit locally per phase,
+  syntax-check every file before commit. No push/CI/APK until user says deploy.
+- Stroke data flow (Phase 3+): DrawingView builds smoothed Path and calls
+  onStrokeFinished → EditorSession.commitStroke(path, brush) does undo
+  snapshot + rasterize + markDirty. DrawingView holds NO authoritative state.
+- Visual preview Artifact (update at each phase boundary so the user can SEE
+  progress; redeploy the SAME url):
+  https://claude.ai/code/artifact/45d51321-4a47-4169-98e9-e20ddc80afc4
+- Known debt: nothing has compiled yet — expect type-error fixing rounds at
+  first CI build. Keep code conservative (no experimental Compose APIs, text
+  glyphs instead of icon artifacts, explicit lambda param types on callbacks
+  whose types come from android.* classes).
 
 ## Deployment checklist (for when the user says "deploy")
 - gh CLI is ALREADY authenticated as DevMarvellous (keyring, persists).
@@ -58,12 +70,21 @@ jargon. Data cost matters to him — avoid large downloads.
 - kotlinc: `C:\Users\1LUV\tools\kotlinc\bin\kotlinc.bat` (set JAVA_HOME to JRE first)
 - gh CLI: `C:\Users\1LUV\tools\gh\bin\gh.exe`
 
-## Syntax check before every push
-Run kotlinc over `app/src/main/java` with no classpath; ignore errors matching
-"unresolved reference / overrides nothing / type mismatch / cannot infer /
-suspension functions / illegal annotation class / overload resolution
-ambiguity" (classpath artifacts — Android SDK absent locally). Anything else
-(e.g. "expecting", "unexpected token") is a real syntax error: fix before push.
+## Syntax check before every COMMIT (not just push)
+```powershell
+$env:JAVA_HOME = "C:\Users\1LUV\tools\jre17\jdk-17.0.19+10-jre"
+$files = (Get-ChildItem "app\src\main\java" -Recurse -Filter *.kt | % { '"'+$_.FullName+'"' }) -join ' '
+cmd /c "`"C:\Users\1LUV\tools\kotlinc\bin\kotlinc.bat`" -nowarn $files -d `"$env:TEMP\animo-classes`" > out.txt 2>&1"
+```
+Then filter "error:" lines, IGNORING classpath artifacts matching:
+"unresolved reference / overrides nothing / cannot access / does not override /
+type mismatch / cannot infer / argument / none of the following / not
+applicable / annotation ... is missing / delegate / suspension functions /
+suspend function / illegal annotation / overload resolution". Anything else
+("expecting", "unexpected token", "'val' cannot be reassigned", "explicit type
+required") is likely REAL — fix it. Beware: inside `.apply {}` on an
+unresolved-type receiver, assignments can falsely resolve to outer `val`s —
+prefer explicit receivers (`p.color = …`) in paint/config builders.
 
 ## CI loop
 `git push` → `gh run watch --exit-status` → on failure `gh run view --log-failed`.
