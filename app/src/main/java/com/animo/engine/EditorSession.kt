@@ -1,10 +1,17 @@
 package com.animo.engine
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import com.animo.canvas.BrushSettings
 import com.animo.data.CelCodec
 import com.animo.data.ProjectStore
 import com.animo.data.model.Project
 import java.util.UUID
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +40,8 @@ class EditorSession(
 
     private lateinit var celId: String
 
+    val undoManager = UndoManager()
+
     @Volatile
     private var dirty = false
 
@@ -58,6 +67,42 @@ class EditorSession(
             project = project.copy(cels = project.cels + (key to celId))
             store.save(project)
         }
+    }
+
+    /**
+     * Rasterizes a finished stroke into the layer bitmap, recording the
+     * affected region for undo first. Runs on the main thread (strokes are
+     * committed from touch handling).
+     */
+    fun commitStroke(path: Path, brush: BrushSettings) {
+        val bounds = RectF()
+        path.computeBounds(bounds, true)
+        val pad = brush.strokeWidthPx() / 2f + 2f
+        val rect = Rect(
+            floor(bounds.left - pad).toInt(),
+            floor(bounds.top - pad).toInt(),
+            ceil(bounds.right + pad).toInt(),
+            ceil(bounds.bottom + pad).toInt()
+        )
+        if (!rect.intersect(0, 0, layerBitmap.width, layerBitmap.height)) return
+
+        undoManager.recordPreStroke(layerBitmap, rect)
+        Canvas(layerBitmap).drawPath(path, brush.buildCommitPaint())
+        markDirty()
+    }
+
+    /** Undoes the last stroke; returns true if anything changed. */
+    fun undo(): Boolean {
+        val changed = undoManager.undo(layerBitmap) != null
+        if (changed) markDirty()
+        return changed
+    }
+
+    /** Redoes the last undone stroke; returns true if anything changed. */
+    fun redo(): Boolean {
+        val changed = undoManager.redo(layerBitmap) != null
+        if (changed) markDirty()
+        return changed
     }
 
     /** Call after every committed stroke: schedules a debounced autosave. */

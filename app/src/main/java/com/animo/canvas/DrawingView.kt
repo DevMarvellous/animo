@@ -24,19 +24,20 @@ class DrawingView(context: Context) : View(context) {
     private var contentW = 0
     private var contentH = 0
     private var layerBitmap: Bitmap? = null
-    private var layerCanvas: Canvas? = null
 
     val transform = CanvasTransform()
 
-    var brushColor: Int = 0xFF1A1A1A.toInt()
-    var brushSize: Float = 5f
-    var onStrokeCommitted: (() -> Unit)? = null
+    /** Current brush; the preview paint is rebuilt when this changes. */
+    var brush: BrushSettings = BrushSettings()
+        set(value) {
+            field = value
+            previewPaint = value.buildPreviewPaint()
+        }
+    private var previewPaint: Paint = brush.buildPreviewPaint()
 
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
+    /** Called with the finished, smoothed stroke path (canvas coordinates). */
+    var onStrokeFinished: ((android.graphics.Path) -> Unit)? = null
+
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val paperPaint = Paint().apply { color = Color.WHITE }
 
@@ -55,7 +56,6 @@ class DrawingView(context: Context) : View(context) {
 
     fun setContent(bitmap: Bitmap, width: Int, height: Int) {
         layerBitmap = bitmap
-        layerCanvas = Canvas(bitmap)
         contentW = width
         contentH = height
         fittedOnce = false
@@ -83,9 +83,7 @@ class DrawingView(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, contentW.toFloat(), contentH.toFloat(), paperPaint)
         canvas.drawBitmap(bmp, 0f, 0f, bitmapPaint)
         stroke?.let { live ->
-            strokePaint.color = brushColor
-            strokePaint.strokeWidth = brushSize
-            canvas.drawPath(live.path, strokePaint)
+            canvas.drawPath(live.path, previewPaint)
         }
         canvas.restore()
     }
@@ -172,16 +170,12 @@ class DrawingView(context: Context) : View(context) {
         return true
     }
 
-    /** Rasterizes the live stroke into the layer bitmap (software canvas). */
+    /** Hands the finished stroke to the session (undo + rasterization live there). */
     private fun commitStroke() {
         val s = stroke ?: return
         stroke = null
         strokePointerId = -1
-        val target = layerCanvas ?: return
         s.finish()
-        strokePaint.color = brushColor
-        strokePaint.strokeWidth = brushSize
-        target.drawPath(s.path, strokePaint)
-        onStrokeCommitted?.invoke()
+        onStrokeFinished?.invoke(s.path)
     }
 }
