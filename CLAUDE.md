@@ -41,9 +41,14 @@ Jetpack Compose chrome + custom DrawingView. Full plan (11 phases):
     waveform.bin, 50 peaks/s), PcmAudioPlayer (AudioTrack MODE_STREAM;
     feeder writes exactly one animation-length of PCM per loop, padded/
     truncated, so playbackHeadPosition is the master clock).
-- **NEXT UP: deploy + on-phone testing (user must say go):** create repo,
-  push, CI compile-fix rounds, tag v0.1.0, install on the TECNO Pop 8, run
-  the per-phase test checklists from the plan.
+- **DEPLOYED 2026-07-07: repo github.com/DevMarvellous/animo, first CI build
+  compiled GREEN with ZERO fix rounds, v0.1.0 released (Animo-v0.1.0.apk,
+  1.26 MB).** Gotcha fixed: keystore-base64.txt had a trailing CRLF —
+  secrets must be set byte-exact (strip CR/LF before gh secret set).
+- **NEXT UP: on-phone testing on the TECNO Pop 8** — run the per-phase test
+  checklists from the plan (inking latency at zoom, 24fps/20-frame playback,
+  exports playable in gallery + WhatsApp, audio sync, force-kill autosave).
+  Fix what the user reports; then v1.0 polish pass.
 - Invariants: layers index 0 = bottom; celKey() in ProjectModels is the only
   place "layerId:frameId" is built; ABSENT cels-map key = transparent cel
   (nothing eagerly allocated any more); structural undo = "cel files ARE the
