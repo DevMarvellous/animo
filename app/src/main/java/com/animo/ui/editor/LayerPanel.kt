@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -84,8 +87,13 @@ fun LayerPanel(
     val displayOrder = workingOrder ?: layers.reversed().map { it.id }
     val layersById = layers.associateBy { it.id }
 
-    Column(modifier = Modifier.width(230.dp).padding(horizontal = 10.dp, vertical = 8.dp)) {
-        // ── Header ──────────────────────────────────────────────
+    Column(
+        modifier = Modifier
+            .width(230.dp)
+            .fillMaxHeight()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        // ── Header (pinned) ─────────────────────────────────────
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Layers",
@@ -102,7 +110,16 @@ fun LayerPanel(
             )
         }
 
-        // ── Rows (top layer first) ──────────────────────────────
+        // ── Rows (top layer first) — scrolls if they overflow ───
+        // weight(1f, fill=false) lets the list shrink to content but never
+        // push the pinned opacity row off-screen; the inner scroll takes over
+        // once the rows exceed the space. A long-press is required to start a
+        // drag-reorder, so a plain scroll swipe won't trigger one.
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+        ) {
         displayOrder.forEach { layerId ->
             val layer = layersById[layerId] ?: return@forEach
             val isDragging = draggingId == layerId
@@ -169,8 +186,9 @@ fun LayerPanel(
                 onDelete = { deleteTarget = layer }
             )
         }
+        }
 
-        // ── Opacity for the active layer ────────────────────────
+        // ── Opacity for the active layer (pinned) ───────────────
         if (activeLayer != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Opacity", style = MaterialTheme.typography.labelSmall)

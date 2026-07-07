@@ -17,12 +17,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -398,15 +403,24 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
         }
 
         // ── Left tool rail ──────────────────────────────────────
+        // Height-bounded + vertically scrollable so it can never clip its
+        // bottom buttons (Layers/Frames) off a short landscape screen —
+        // the whole point is that every tool stays reachable on any device.
         Surface(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 8.dp),
+                .padding(start = 8.dp, top = 44.dp, bottom = 8.dp)
+                .fillMaxHeight(),
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
             tonalElevation = 4.dp
         ) {
-            Column(modifier = Modifier.padding(6.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(6.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center
+            ) {
                 BrushType.entries.forEach { type ->
                     ToolButton(
                         label = when (type) {
@@ -420,7 +434,7 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
                         onClick = { brushType = type }
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 ToolButton(
                     label = "▤",
                     name = "Layers",
@@ -448,6 +462,7 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(14.dp),
@@ -492,6 +507,7 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
                     .padding(8.dp),
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
@@ -532,6 +548,7 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
                     .padding(16.dp)
                     .size(44.dp)
                     .clip(CircleShape)
@@ -546,7 +563,9 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 8.dp),
+                    .padding(end = 8.dp, top = 44.dp, bottom = 8.dp)
+                    .navigationBarsPadding()
+                    .fillMaxHeight(),
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 tonalElevation = 4.dp
@@ -692,14 +711,14 @@ private fun StepperRow(label: String, value: Int, onChange: (Int) -> Unit) {
 private fun ToolButton(label: String, name: String, selected: Boolean, onClick: () -> Unit) {
     Column(
         modifier = Modifier
-            .padding(2.dp)
+            .padding(vertical = 1.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
                 else Color.Transparent
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(label, style = MaterialTheme.typography.titleMedium)
