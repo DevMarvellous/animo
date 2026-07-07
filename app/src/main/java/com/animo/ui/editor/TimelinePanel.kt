@@ -71,8 +71,8 @@ fun TimelinePanel(
     loadThumbnail: suspend (String, Int) -> Bitmap?,
     onSelect: (String) -> Unit,
     onAddFrame: () -> Unit,
-    onDuplicateFrame: () -> Unit,
-    onDeleteFrame: (String) -> Unit,
+    onDuplicateFrames: (List<String>) -> Unit,
+    onDeleteFrames: (List<String>) -> Unit,
     onExposureCommit: (String, Int) -> Unit,
     onReorderCommit: (List<String>) -> Unit,
     onTogglePlay: () -> Unit,
@@ -81,7 +81,17 @@ fun TimelinePanel(
     onImportAudio: () -> Unit,
     onRemoveAudio: () -> Unit
 ) {
-    var deleteTarget by remember { mutableStateOf<Frame?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
+
+    // Multi-select: in select mode, tapping toggles membership; duplicate and
+    // delete then act on the whole selection at once.
+    var selectMode by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+
+    fun exitSelectMode() {
+        selectMode = false
+        selected = emptySet()
+    }
 
     // Drag-reorder state; workingOrder non-null only during a drag.
     var workingOrder by remember { mutableStateOf<List<String>?>(null) }
@@ -116,38 +126,63 @@ fun TimelinePanel(
     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
         // ── Controls ────────────────────────────────────────────
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onTogglePlay) {
-                Text(if (playing) "⏹ Stop" else "▶ Play")
-            }
-            TextButton(onClick = onAddFrame, enabled = !playing) { Text("+ Frame") }
-            TextButton(onClick = onDuplicateFrame, enabled = !playing) { Text("⎘ Dup") }
-            TextButton(
-                onClick = { framesById[activeFrameId]?.let { deleteTarget = it } },
-                enabled = !playing && frames.size > 1
-            ) { Text("🗑") }
-            TextButton(onClick = onToggleOnion, enabled = !playing) {
+            if (selectMode) {
+                TextButton(onClick = { exitSelectMode() }) { Text("✕ Done") }
+                TextButton(
+                    onClick = {
+                        onDuplicateFrames(frames.map { it.id }.filter { it in selected })
+                        exitSelectMode()
+                    },
+                    enabled = selected.isNotEmpty()
+                ) { Text("⎘ Dup ${selected.size}") }
+                TextButton(
+                    onClick = { deleteTargets = frames.map { it.id }.filter { it in selected } },
+                    enabled = selected.isNotEmpty() && selected.size < frames.size
+                ) { Text("🗑 ${selected.size}") }
+                Spacer(modifier = Modifier.weight(1f))
                 Text(
-                    "🧅 Onion",
-                    color = if (onionEnabled) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
+                    "Tap frames to select",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                TextButton(onClick = onTogglePlay) {
+                    Text(if (playing) "⏹ Stop" else "▶ Play")
+                }
+                TextButton(onClick = onAddFrame, enabled = !playing) { Text("+ Frame") }
+                TextButton(
+                    onClick = { onDuplicateFrames(listOf(activeFrameId)) },
+                    enabled = !playing
+                ) { Text("⎘ Dup") }
+                TextButton(
+                    onClick = { deleteTargets = listOf(activeFrameId) },
+                    enabled = !playing && frames.size > 1
+                ) { Text("🗑") }
+                TextButton(onClick = { selectMode = true }, enabled = !playing) { Text("☑") }
+                TextButton(onClick = onToggleOnion, enabled = !playing) {
+                    Text(
+                        "🧅 Onion",
+                        color = if (onionEnabled) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onOnionSettings, enabled = onionEnabled && !playing) {
+                    Text("⚙")
+                }
+                if (hasAudio) {
+                    TextButton(onClick = onRemoveAudio, enabled = !playing) { Text("♪ ✕") }
+                } else {
+                    TextButton(onClick = onImportAudio, enabled = !playing && !importingAudio) {
+                        Text(if (importingAudio) "♪ …" else "♪ Sound")
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    "${activeIndex + 1}/${frames.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TextButton(onClick = onOnionSettings, enabled = onionEnabled && !playing) {
-                Text("⚙")
-            }
-            if (hasAudio) {
-                TextButton(onClick = onRemoveAudio, enabled = !playing) { Text("♪ ✕") }
-            } else {
-                TextButton(onClick = onImportAudio, enabled = !playing && !importingAudio) {
-                    Text(if (importingAudio) "♪ …" else "♪ Sound")
-                }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                "${activeIndex + 1}/${frames.size}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
         // ── Frame strip ─────────────────────────────────────────
@@ -159,12 +194,14 @@ fun TimelinePanel(
                     frame = frame,
                     number = displayOrder.indexOf(frameId) + 1,
                     active = frameId == activeFrameId,
+                    checked = selectMode && frameId in selected,
                     aspect = aspect,
                     fps = fps,
                     startSlot = startSlots[frameId] ?: 0,
                     audioPeaks = audioPeaks,
                     version = frameVersion(frameId),
                     enabled = !playing,
+                    editEnabled = !playing && !selectMode,
                     loadThumbnail = loadThumbnail,
                     modifier = Modifier
                         .zIndex(if (isDragging) 1f else 0f)
@@ -172,7 +209,7 @@ fun TimelinePanel(
                             translationX = if (isDragging) dragOffsetX else 0f
                         }
                         .then(
-                            if (playing) Modifier
+                            if (playing || selectMode) Modifier
                             else Modifier.pointerInput(frames) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { _: Offset ->
@@ -228,26 +265,37 @@ fun TimelinePanel(
                                 )
                             }
                         ),
-                    onSelect = { if (!playing) onSelect(frameId) },
+                    onSelect = {
+                        if (playing) return@FrameCell
+                        if (selectMode) {
+                            selected = if (frameId in selected) selected - frameId
+                            else selected + frameId
+                        } else {
+                            onSelect(frameId)
+                        }
+                    },
                     onExposureCommit = { exp: Int -> onExposureCommit(frameId, exp) }
                 )
             }
         }
     }
 
-    deleteTarget?.let { target ->
+    deleteTargets?.let { targets ->
         AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete this frame?") },
-            text = { Text("Deletes the drawing on every layer of this frame. You can undo this.") },
+            onDismissRequest = { deleteTargets = null },
+            title = {
+                Text(if (targets.size == 1) "Delete this frame?" else "Delete ${targets.size} frames?")
+            },
+            text = { Text("Deletes the drawing on every layer. You can undo this.") },
             confirmButton = {
                 TextButton(onClick = {
-                    onDeleteFrame(target.id)
-                    deleteTarget = null
+                    onDeleteFrames(targets)
+                    deleteTargets = null
+                    exitSelectMode()
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { deleteTargets = null }) { Text("Cancel") }
             }
         )
     }
@@ -258,12 +306,14 @@ private fun FrameCell(
     frame: Frame,
     number: Int,
     active: Boolean,
+    checked: Boolean,
     aspect: Float,
     fps: Int,
     startSlot: Int,
     audioPeaks: FloatArray,
     version: Int,
     enabled: Boolean,
+    editEnabled: Boolean,
     loadThumbnail: suspend (String, Int) -> Bitmap?,
     modifier: Modifier,
     onSelect: () -> Unit,
@@ -297,7 +347,11 @@ private fun FrameCell(
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .border(
                 2.dp,
-                if (active) MaterialTheme.colorScheme.primary else Color(0x30FFFFFF),
+                when {
+                    checked -> MaterialTheme.colorScheme.tertiary
+                    active -> MaterialTheme.colorScheme.primary
+                    else -> Color(0x30FFFFFF)
+                },
                 RoundedCornerShape(6.dp)
             )
             .clickable(enabled = enabled, onClick = onSelect)
@@ -320,6 +374,21 @@ private fun FrameCell(
                         .background(Color(0x99000000), RoundedCornerShape(4.dp))
                         .padding(horizontal = 4.dp)
                 )
+                if (checked) {
+                    Text(
+                        "✓",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .background(
+                                MaterialTheme.colorScheme.tertiary,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .padding(horizontal = 4.dp)
+                    )
+                }
                 if (shownExposure > 1) {
                     Text(
                         "×$shownExposure",
@@ -364,7 +433,7 @@ private fun FrameCell(
                 .width(16.dp)
                 .fillMaxHeight()
                 .then(
-                    if (!enabled) Modifier
+                    if (!editEnabled) Modifier
                     else Modifier.pointerInput(frame.id) {
                         detectHorizontalDragGestures(
                             onDragStart = { _: Offset ->

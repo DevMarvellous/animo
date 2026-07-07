@@ -468,8 +468,12 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
                     loadThumbnail = { id: String, px: Int -> session.thumbnail(id, px) },
                     onSelect = { id: String -> runOp { session.selectFrame(id) } },
                     onAddFrame = { runOp { session.addFrame() } },
-                    onDuplicateFrame = { runOp { session.duplicateFrame() } },
-                    onDeleteFrame = { id: String -> runOp { session.deleteFrame(id) } },
+                    onDuplicateFrames = { ids: List<String> ->
+                        runOp { session.duplicateFrames(ids) }
+                    },
+                    onDeleteFrames = { ids: List<String> ->
+                        runOp { session.deleteFrames(ids) }
+                    },
                     onExposureCommit = { id: String, exp: Int ->
                         runOp { session.setExposure(id, exp) }
                     },

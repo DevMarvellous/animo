@@ -20,8 +20,9 @@ Jetpack Compose chrome + custom DrawingView. Full plan (11 phases):
     drag handle, onion controls, waveform strips. Onion skins: half-res
     tinted silhouettes (prev red / next green, SRC_IN) baked from disk.
     Playback: PlaybackController (Choreographer, RGB_565 canvas-res LRU
-    40MB, single background producer). Multi-select frames DEFERRED (plan
-    risk flag 4). mergeDown now merges EVERY frame (memoized per cel pair).
+    40MB, single background producer). Multi-select frames DONE (☑ button →
+    tap-to-select mode; batch duplicateFrames/deleteFrames = ONE structural
+    undo entry each). mergeDown merges EVERY frame (memoized per cel pair).
   - Phase 6 (partial): ON_STOP saveAsync, onTrimMemory → session.trimCaches;
     crash recovery = atomic writes + orphan GC. journal.json and bitmap
     pools SKIPPED (debt — revisit only if the phone soak test fails).
@@ -50,9 +51,9 @@ Jetpack Compose chrome + custom DrawingView. Full plan (11 phases):
   orphan calc = before.cels.values − after.cels.values; never recycle()
   dropped layer bitmaps (DrawingView may still hold them); only the ACTIVE
   frame's slots live in RAM.
-- kotlinc syntax-check: 7 residual "error:" lines are verified classpath
-  artifacts (BigInteger/compareTo noise from unresolved android.media +
-  Compose state in AudioImporter/Mp4Exporter/TimelinePanel) — safe.
+- kotlinc syntax-check: 5 residual "error:" lines are verified classpath
+  artifacts (BigInteger noise from unresolved android.media types in
+  AudioImporter/Mp4Exporter `flags and FLAG != 0` checks) — safe.
 - **User decision: deployment DEFERRED to the end.** Commit locally per phase,
   syntax-check every file before commit. No push/CI/APK until user says deploy.
 - Stroke data flow (Phase 3+): DrawingView builds smoothed Path and calls

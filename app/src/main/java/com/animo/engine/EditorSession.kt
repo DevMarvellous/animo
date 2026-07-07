@@ -473,54 +473,70 @@ class EditorSession(
     }
 
     /**
-     * Duplicates the active frame (cels SHARED — copy-on-write splits them on
-     * first edit) and makes the copy active. Stroke-undo entries of the
-     * source frame are dropped: undoing them would mutate the shared cels.
+     * Duplicates the given frames in timeline order (cels SHARED —
+     * copy-on-write splits them on first edit), inserting the copies as one
+     * block after the last selected frame; the last copy becomes active.
+     * Stroke-undo entries of the sources are dropped: undoing them would
+     * mutate the now-shared cels. One structural undo entry for the batch.
      */
-    suspend fun duplicateFrame(): Unit = opMutex.withLock {
+    suspend fun duplicateFrames(frameIds: Collection<String>): Unit = opMutex.withLock {
+        val ids = frameIds.toSet()
+        val sources = project.frames.filter { it.id in ids }
+        if (sources.isEmpty()) return@withLock
+
         saveNowLocked()
         val before = project
-        val srcIndex = activeFrameIndex()
-        if (srcIndex < 0) return@withLock
-        val src = before.frames[srcIndex]
-        val newFrame = Frame(id = UUID.randomUUID().toString(), exposure = src.exposure)
-        val sharedCels = before.layers.mapNotNull { layer ->
-            before.cels[celKey(layer.id, src.id)]?.let { celKey(layer.id, newFrame.id) to it }
+        var cels = before.cels
+        val copies = sources.map { src ->
+            val copy = Frame(id = UUID.randomUUID().toString(), exposure = src.exposure)
+            for (layer in before.layers) {
+                before.cels[celKey(layer.id, src.id)]?.let {
+                    cels = cels + (celKey(layer.id, copy.id) to it)
+                }
+            }
+            undoManager.dropFrameStrokes(src.id)
+            copy
         }
-        val frames = before.frames.toMutableList().apply { add(srcIndex + 1, newFrame) }
+        val insertAt = before.frames.indexOfLast { it.id in ids } + 1
+        val frames = before.frames.toMutableList().apply { addAll(insertAt, copies) }
         val after = before.copy(
             frames = frames,
-            cels = before.cels + sharedCels,
+            cels = cels,
             modifiedAt = System.currentTimeMillis()
         )
-        undoManager.dropFrameStrokes(src.id)
         project = after
-        activeFrameId = newFrame.id
+        activeFrameId = copies.last().id
         loadSlots()
         undoManager.recordStructural(before, after)
         store.save(project)
     }
 
-    /** Deletes a frame (refused when it is the last one). */
-    suspend fun deleteFrame(frameId: String): Unit = opMutex.withLock {
-        if (project.frames.size <= 1) return@withLock
-        val index = project.frames.indexOfFirst { it.id == frameId }
-        if (index < 0) return@withLock
+    /**
+     * Deletes the given frames (refused if nothing — or everything — would
+     * remain). One structural undo entry for the whole batch.
+     */
+    suspend fun deleteFrames(frameIds: Collection<String>): Unit = opMutex.withLock {
+        val ids = frameIds.toSet()
+        val remaining = project.frames.filterNot { it.id in ids }
+        if (remaining.isEmpty() || remaining.size == project.frames.size) return@withLock
 
         saveNowLocked()
         val before = project
-        val removedKeys = before.layers.map { celKey(it.id, frameId) }
+        val removedKeys = before.frames
+            .filter { it.id in ids }
+            .flatMap { f -> before.layers.map { celKey(it.id, f.id) } }
         val after = before.copy(
-            frames = before.frames.filterNot { it.id == frameId },
+            frames = remaining,
             cels = before.cels - removedKeys.toSet(),
             modifiedAt = System.currentTimeMillis()
         )
         val orphaned = orphanedCelFiles(before, after)
 
-        undoManager.dropFrameStrokes(frameId)
+        ids.forEach { undoManager.dropFrameStrokes(it) }
+        val oldIndex = activeFrameIndex()
         project = after
-        if (activeFrameId == frameId) {
-            activeFrameId = after.frames[index.coerceIn(0, after.frames.size - 1)].id
+        if (activeFrameId !in remaining.map { it.id }) {
+            activeFrameId = after.frames[oldIndex.coerceIn(0, after.frames.size - 1)].id
             loadSlots()
         }
         undoManager.recordStructural(before, after, orphaned = orphaned)
